@@ -3,7 +3,7 @@
 
 #include <Arduino.h>
 #include "Config.h"
-#include <LD2420GeoGab.h>
+#include <ld2410.h>
 
 class SensorsManager {
 public:
@@ -30,7 +30,7 @@ private:
    
     bool firstRun = true;
 
-    LD2420GeoGab radar;
+    ld2410 radar;
     bool currentRadarPresence = false;
     int currentRadarDistance = 0;
     int currentRadarStatus = 0; 
