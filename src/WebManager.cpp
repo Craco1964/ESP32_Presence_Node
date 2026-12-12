@@ -27,7 +27,8 @@ void WebManager::begin() {
     setupWiFi();
     
     if (MDNS.begin(MDNS_HOSTNAME)) { 
-        Serial.printf("mDNS: http://%s.local\n", MDNS_HOSTNAME); 
+        MDNS.addService("http", "tcp", 80); // Rende il nodo visibile agli scanner mDNS
+        Serial.printf("mDNS: http://%s.local\n", MDNS_HOSTNAME);
     }
 
     setupRoutes();
@@ -119,7 +120,7 @@ void WebManager::setupWiFi() {
             // --- NUOVO: SINCRONIZZAZIONE SERVER NTP DOPO LA CONNESSIONE WIFI ---
             Serial.println("\nWi-Fi Connesso! Configuro l'orologio NTP...");
             // Evita che il wi-fi vada in sleep mode per non perdere la sincronizzazione del tempo  
-            //WiFi.setSleep(false); // <-- TODO V2.0: Toggle da App React
+            WiFi.setSleep(false); // <-- TODO V2.0: Toggle da App React
             configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.nist.gov");
         }
     }
