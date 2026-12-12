@@ -26,8 +26,8 @@ void WebManager::begin() {
 
     setupWiFi();
     
-    if (MDNS.begin("smartcontroller")) { 
-        Serial.println("mDNS: http://smartcontroller.local"); 
+    if (MDNS.begin(MDNS_HOSTNAME)) { 
+        Serial.printf("mDNS: http://%s.local\n", MDNS_HOSTNAME); 
     }
 
     setupRoutes();
@@ -101,7 +101,7 @@ void WebManager::setupWiFi() {
     if (saved_ssid == "") {
         Serial.println("Nessuna rete salvata. Avvio Access Point...");
         WiFi.mode(WIFI_AP);
-        WiFi.softAP("Setup_Sensore", "12345678");
+        WiFi.softAP(AP_SSID, "12345678");
     } else {
         WiFi.mode(WIFI_STA);
         WiFi.begin(saved_ssid.c_str(), saved_pass.c_str());
@@ -114,7 +114,7 @@ void WebManager::setupWiFi() {
         if (WiFi.status() != WL_CONNECTED) {
             Serial.println("\nWi-Fi non trovato. Fallback AP...");
             WiFi.mode(WIFI_AP);
-            WiFi.softAP("Setup_Sensore", "12345678"); 
+            
         } else {
             // --- NUOVO: SINCRONIZZAZIONE SERVER NTP DOPO LA CONNESSIONE WIFI ---
             Serial.println("\nWi-Fi Connesso! Configuro l'orologio NTP...");
@@ -143,12 +143,14 @@ void WebManager::setupRoutes() {
         int sens = _preferences.getInt("sensitivity", 250);
         int timeo = _preferences.getInt("timeout", 60);
         bool autoEn = _preferences.getBool("automation", true);
-        bool ignOn = _preferences.getBool("ignoreIfOn", false); // <-- NUOVO
+        bool ignOn = _preferences.getBool("ignoreIfOn", false);
+        int radarThr = _preferences.getInt("radarThreshold", 35);
+
         String rulesStr = _preferences.getString("rules", "[]");
         _preferences.end();
         
-        // Aggiungiamo ignoreIfOn al JSON in uscita
-        String response = "{\"sensitivity\":" + String(sens) + ",\"timeout\":" + String(timeo) + ",\"automationEnabled\":" + (autoEn?"true":"false") + ",\"ignoreIfOn\":" + (ignOn?"true":"false") + ",\"rules\":" + rulesStr + "}";
+        // Aggiungiamo ignoreIfOn e radarThreshold al JSON in uscita
+        String response = "{\"sensitivity\":" + String(sens) + ",\"timeout\":" + String(timeo) + ",\"radarThreshold\":" + String(radarThr) + ",\"automationEnabled\":" + (autoEn?"true":"false") + ",\"ignoreIfOn\":" + (ignOn?"true":"false") + ",\"rules\":" + rulesStr + "}";
         request->send(200, "application/json", response);
     });
 
@@ -160,9 +162,9 @@ void WebManager::setupRoutes() {
         _preferences.putInt("sensitivity", jsonObj["sensitivity"] | 250);
         _preferences.putInt("timeout", jsonObj["timeout"] | 60);
         _preferences.putBool("automation", jsonObj["automationEnabled"] | true);
-        
+
         // Salviamo il nuovo parametro in memoria in modo sicuro
-        if (!jsonObj["ignoreIfOn"].isNull()) {
+        if (!jsonObj["ignoreIfOn"].isNull()) {WiFi.softAP(AP_SSID, "12345678"); 
             _preferences.putBool("ignoreIfOn", jsonObj["ignoreIfOn"].as<bool>());
         }
         
@@ -171,6 +173,16 @@ void WebManager::setupRoutes() {
             serializeJson(jsonObj["rules"], rulesStr); // Converte l'array JSON in stringa testuale
             _preferences.putString("rules", rulesStr); // Lo salva in NVRAM in modo sicuro
         }
+        if (!jsonObj["radarThreshold"].isNull()) {
+            int oldThr = _preferences.getInt("radarThreshold", 35);
+            int newThr = jsonObj["radarThreshold"].as<int>();
+            _preferences.putInt("radarThreshold", newThr);
+            if (newThr != oldThr && _sensors) {
+                // La presenza statica resta leggermente più sensibile (-10) rispetto al movimento
+                _sensors->setGlobalThreshold(newThr, max(10, newThr - 10));
+            }
+        }
+        
         _preferences.end();
 
         if (_hue) _hue->reloadConfig(); 

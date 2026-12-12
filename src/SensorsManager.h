@@ -26,6 +26,8 @@ public:
     void factoryReset();
     void applyCustomThresholds();
 
+    void setGlobalThreshold(uint8_t moveThr, uint8_t statThr);
+
 private:
    
     bool firstRun = true;
@@ -40,7 +42,14 @@ private:
     bool _radarUpdatedFlag = false;
 
     bool _calibrationRequested = false;
+
+    bool _resetRequested = false;
     
+    void runAutoCalibration();
+
+    bool _thresholdUpdateRequested = false;
+    uint8_t _pendingMoveThr = 35;
+    uint8_t _pendingStatThr = 25;
 };
 
 #endif

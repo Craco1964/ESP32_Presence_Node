@@ -57,5 +57,5 @@ void loop() {
     }
 
     // Un piccolo delay per far respirare il Wi-Fi
-    delay(60); 
+    delay(2); 
 }
