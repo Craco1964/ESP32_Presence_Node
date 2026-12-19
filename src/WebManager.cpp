@@ -86,11 +86,11 @@ bool WebManager::isAPMode() const {
 }
 
 String WebManager::getSSID() const {
-    return isAPMode() ? WiFi.softAPSSID() : WiFi.SSID();
+    return (WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : WiFi.softAPSSID();
 }
 
 String WebManager::getIP() const {
-    return isAPMode() ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+    return (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
 }
 
 void WebManager::setupWiFi() {
@@ -104,6 +104,7 @@ void WebManager::setupWiFi() {
         WiFi.mode(WIFI_AP);
         WiFi.softAP(AP_SSID, "12345678");
     } else {
+        WiFi.softAPdisconnect(true);
         WiFi.mode(WIFI_STA);
         WiFi.begin(saved_ssid.c_str(), saved_pass.c_str());
         
@@ -222,6 +223,12 @@ void WebManager::setupRoutes() {
     _server->on("/api/sensors/reset", HTTP_POST, [this](AsyncWebServerRequest *request){
         _sensors->factoryReset();
         request->send(200, "application/json", "{\"status\":\"reset\"}");
+    });
+
+    // 6. Endpoint Riavvio ESP32
+    _server->on("/api/system/reboot", HTTP_POST, [this](AsyncWebServerRequest *request){
+        request->send(200, "application/json", "{\"status\":\"rebooting\"}");
+        _shouldReboot = true;
     });
 
     _server->on("/api/wifi/scan", HTTP_GET, [](AsyncWebServerRequest *request){
