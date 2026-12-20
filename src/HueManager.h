@@ -11,7 +11,9 @@
 struct TimeRule {
     int startMins;     // Orario di inizio (es. "23:00" -> 1380 minuti)
     int endMins;       // Orario di fine (es. "07:00" -> 420 minuti)
-    String action;     // "on_off", "on_only", "off_only"
+    String action;     // "on_off", "on_only", "off_only", "do_nothing"
+    String mode;       // "manual", "last_state", "scene"
+    String sceneId;    // ID scena Hue (v1 o v2 smart_scene)
     int brightness;    // 1-100
     String color;
 };
@@ -66,5 +68,7 @@ private:
     bool _ignoreIfOn;             // Flag per rispettare il telecomando
     bool isPhysicallyOn();        // Funzione per interrogare il Bridge
     int getPhysicalBrightness();
+
+    void activateScene(String sceneId);
     
 };

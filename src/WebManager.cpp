@@ -1,6 +1,8 @@
 #include "WebManager.h"
 #include "HueManager.h"
 #include <time.h> // <-- NUOVO: Aggiunta per la gestione del tempo
+#include <map>
+
 
 WebManager::WebManager(SensorsManager* sensors, HueManager* hue) : _sensors(sensors), _hue(hue) {
     _server = new AsyncWebServer(80);
@@ -116,7 +118,7 @@ void WebManager::setupWiFi() {
         if (WiFi.status() != WL_CONNECTED) {
             Serial.println("\nWi-Fi non trovato. Fallback AP...");
             WiFi.mode(WIFI_AP);
-            
+            WiFi.softAP(AP_SSID, "12345678");        
         } else {
             // --- NUOVO: SINCRONIZZAZIONE SERVER NTP DOPO LA CONNESSIONE WIFI ---
             Serial.println("\nWi-Fi Connesso! Configuro l'orologio NTP...");
@@ -166,7 +168,7 @@ void WebManager::setupRoutes() {
         _preferences.putBool("automation", jsonObj["automationEnabled"] | true);
 
         // Salviamo il nuovo parametro in memoria in modo sicuro
-        if (!jsonObj["ignoreIfOn"].isNull()) {WiFi.softAP(AP_SSID, "12345678"); 
+        if (!jsonObj["ignoreIfOn"].isNull()) {
             _preferences.putBool("ignoreIfOn", jsonObj["ignoreIfOn"].as<bool>());
         }
         
@@ -310,6 +312,109 @@ void WebManager::setupRoutes() {
         request->send(200, "application/json", response);
     });
 
+    _server->on("/api/hue/scenes", HTTP_GET, [this](AsyncWebServerRequest *request){
+    if (!_isHueConfigured) {
+        request->send(200, "application/json", "[]");
+        return;
+    }
+
+    JsonDocument outDoc;
+    JsonArray list = outDoc.to<JsonArray>();
+    std::map<String, String> groupNames;
+
+    // 0. Legge i nomi di Stanze e Zone (per distinguere le varie "Luce naturale")
+    const char* groupEndpoints[2] = { "/clip/v2/resource/room", "/clip/v2/resource/zone" };
+    for (int i = 0; i < 2; i++) {
+        WiFiClientSecure client; client.setInsecure();
+        HTTPClient http; http.setTimeout(5000);
+        http.begin(client, "https://" + _hueBridgeIp + groupEndpoints[i]);
+        http.addHeader("hue-application-key", _hueToken);
+        if (http.GET() == 200) {
+            String body = http.getString();
+            JsonDocument filter;
+            filter["data"][0]["id"] = true;
+            filter["data"][0]["metadata"]["name"] = true;
+            JsonDocument doc;
+            if (!deserializeJson(doc, body, DeserializationOption::Filter(filter))) {
+                for (JsonObject g : doc["data"].as<JsonArray>()) {
+                    groupNames[g["id"].as<String>()] = g["metadata"]["name"].as<String>();
+                }
+            }
+        }
+        http.end();
+    }
+
+    // 1. Smart Scenes v2 (es. Luce Naturale) con nome stanza
+    {
+        WiFiClientSecure client; client.setInsecure();
+        HTTPClient http; http.setTimeout(5000);
+        http.begin(client, "https://" + _hueBridgeIp + "/clip/v2/resource/smart_scene");
+        http.addHeader("hue-application-key", _hueToken);
+        int codeV2 = http.GET();
+        Serial.printf("🎬 [SCENES-V2] HTTP %d\n", codeV2);
+        if (codeV2 == 200) {
+            String body = http.getString();
+            JsonDocument filterV2;
+            filterV2["data"][0]["id"] = true;
+            filterV2["data"][0]["metadata"]["name"] = true;
+            filterV2["data"][0]["group"]["rid"] = true;
+
+            JsonDocument docV2;
+            DeserializationError err = deserializeJson(docV2, body, DeserializationOption::Filter(filterV2));
+            if (err) {
+                Serial.printf("❌ [SCENES-V2] Errore JSON: %s\n", err.c_str());
+            } else {
+                for (JsonObject s : docV2["data"].as<JsonArray>()) {
+                    String rid = s["group"]["rid"].as<String>();
+                    String roomPrefix = (groupNames.count(rid) && groupNames[rid].length() > 0) ? (groupNames[rid] + " — ") : "";
+                    JsonObject item = list.add<JsonObject>();
+                    item["id"] = "v2:" + s["id"].as<String>();
+                    item["name"] = "✨ " + roomPrefix + s["metadata"]["name"].as<String>();
+                    item["groupName"] = groupNames.count(rid) ? groupNames[rid] : "";
+                }
+            }
+        }
+        http.end();
+    }
+
+    // 2. Scene classiche v1 (con getString() per gestire correttamente chunked)
+    {
+        WiFiClientSecure client; client.setInsecure();
+        HTTPClient http; http.setTimeout(6000);
+        http.begin(client, "https://" + _hueBridgeIp + "/api/" + _hueToken + "/scenes");
+        int codeV1 = http.GET();
+        Serial.printf("🎬 [SCENES-V1] HTTP %d\n", codeV1);
+        if (codeV1 == 200) {
+            String body = http.getString();
+            JsonDocument filterV1;
+            filterV1["*"]["name"] = true;
+            filterV1["*"]["group"] = true;
+
+            JsonDocument docV1;
+            DeserializationError err = deserializeJson(docV1, body, DeserializationOption::Filter(filterV1));
+            if (err) {
+                Serial.printf("❌ [SCENES-V1] Errore JSON: %s\n", err.c_str());
+            } else {
+                for (JsonPair kv : docV1.as<JsonObject>()) {
+                    String sName = kv.value()["name"].as<String>();
+                    if (sName.length() > 0) {
+                        JsonObject item = list.add<JsonObject>();
+                        item["id"] = String(kv.key().c_str());
+                        item["name"] = "🎨 " + sName;
+                        item["groupId"] = kv.value()["group"].as<String>();
+                    }
+                }
+            }
+        }
+        http.end();
+    }
+
+    String response;
+    serializeJson(outDoc, response);
+    Serial.printf("🎬 [SCENES] Inviate %d scene a React\n", list.size());
+    request->send(200, "application/json", response);
+});
+
     AsyncCallbackJsonWebHandler* saveHueHandler = new AsyncCallbackJsonWebHandler("/api/hue/save", [this](AsyncWebServerRequest *request, JsonVariant &json) {
         JsonObject jsonObj = json.as<JsonObject>();
         
@@ -363,6 +468,9 @@ void WebManager::setupRoutes() {
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
         http.addHeader("Content-Type", "application/json");
         http.addHeader("Accept", "application/json");
+        if (!jsonObj["hueKey"].isNull()) {
+            http.addHeader("hue-application-key", jsonObj["hueKey"].as<String>());
+        }
 
         int httpCode = (method == "POST") ? http.POST(payload) : http.GET();
         if (httpCode > 0) request->send(200, "application/json", http.getString());

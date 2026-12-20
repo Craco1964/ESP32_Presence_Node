@@ -39,6 +39,10 @@ void HueManager::reloadConfig() {
         JsonArray arr = doc.as<JsonArray>();
         for (JsonObject r : arr) {
             TimeRule rule;
+            rule.mode = r["mode"].as<String>();
+            if (rule.mode == "" || rule.mode == "null") rule.mode = "manual";
+            rule.sceneId = r["sceneId"].as<String>();
+            if (rule.sceneId == "null") rule.sceneId = "";
             String startStr = r["start"].as<String>(); 
             String endStr = r["end"].as<String>();     
             
@@ -91,6 +95,8 @@ void HueManager::update() {
 
     // --- 2. Troviamo se c'è una regola attiva in questo momento ---
     String activeAction = "on_off"; 
+    String activeMode = "manual";
+    String activeSceneId = "";
     int activeBrightness = -1;      
     String activeColor = "#ffffff"; // Default di sicurezza
     _currentRuleName = "Auto: ON & OFF (24/7)"; 
@@ -99,8 +105,10 @@ void HueManager::update() {
         for (const auto& rule : _rules) {
             if (isRuleActive(rule, currentMins)) {
                 activeAction = rule.action;
+                activeMode = rule.mode;
+                activeSceneId = rule.sceneId;
                 activeBrightness = rule.brightness;
-                activeColor = rule.color; 
+                activeColor = rule.color;
                 
                 if (activeAction == "on_off") _currentRuleName = "Auto: ON & OFF";
                 else if (activeAction == "on_only") _currentRuleName = "Auto: Solo Accensione";
@@ -140,6 +148,29 @@ void HueManager::update() {
     // 👇 --- MEMORIA DELLA LUMINOSITA' ORIGINALE --- 👇
     static int savedPhysicalBri = -1;
 
+// 🔄 --- RIALLINEAMENTO STATO REALE CON IL BRIDGE --- 🔄
+    static bool lastPresence = false;
+    static unsigned long lastStateSyncTime = 0;
+
+    if (currentValidPresence && !lastPresence && _lightIsOn) {
+        // Sei appena rientrato: verifica se la luce è stata spenta da app Hue o voce
+        if (!isPhysicallyOn()) {
+            Serial.println("🔄 [SYNC-HUE] Luce spenta esternamente! Riallineo stato a OFF.");
+            _lightIsOn = false;
+            _isDimmed = false;
+        }
+    } else if (!currentValidPresence && _lightIsOn && (millis() - lastStateSyncTime > 15000)) {
+        // Stanza vuota: controllo periodico per aggiornare Dashboard e fermare il timer
+        lastStateSyncTime = millis();
+        if (!isPhysicallyOn()) {
+            Serial.println("🔄 [SYNC-HUE] Luce già spenta da app/voce. Riallineo stato a OFF.");
+            _lightIsOn = false;
+            _isDimmed = false;
+            _timeoutExpiredCommandSent = true;
+        }
+    }
+    lastPresence = currentValidPresence;
+
     // --- 4. MOTORE DELLE AZIONI ---
     if (currentValidPresence) {
         _lastValidPresenceTime = millis(); 
@@ -148,13 +179,12 @@ void HueManager::update() {
         // Se rientriamo durante il Pre-Off, ripristiniamo istantaneamente la luminosità
         if (_isDimmed) {
             Serial.println("🏃 [AUTO-HUE] Movimento rilevato! Ripristino luminosità originale.");
-            
-            if (activeAction == "off_only") {
-                // SOLO OFF: usiamo la luminosità salvata e non tocchiamo il colore (usiamo "")
+            if (activeAction == "off_only" || activeMode == "last_state") {
                 int restoreBri = (savedPhysicalBri > 0) ? savedPhysicalBri : 100;
                 forceLightsState(true, restoreBri, "");
+            } else if (activeMode == "scene" && activeSceneId != "") {
+                activateScene(activeSceneId);
             } else {
-                // Nelle altre modalità, forziamo i parametri scritti nella regola
                 forceLightsState(true, activeBrightness, activeColor);
             }
             _isDimmed = false;
@@ -172,8 +202,16 @@ void HueManager::update() {
                 }
 
                 if (!skipOnCommand) {
-                    Serial.printf("\n💡 [AUTO-HUE] Presenza rilevata! Accendo col colore della fascia: %s\n", activeColor.c_str());
-                    forceLightsState(true, activeBrightness, activeColor);
+                    if (activeMode == "last_state") {
+                        Serial.println("\n💡 [AUTO-HUE] Presenza rilevata! Accendo con ultima impostazione Bridge.");
+                        forceLightsState(true, -1, "");
+                    } else if (activeMode == "scene" && activeSceneId != "") {
+                        Serial.printf("\n🎬 [AUTO-HUE] Presenza rilevata! Attivo scena Hue: %s\n", activeSceneId.c_str());
+                        activateScene(activeSceneId);
+                    } else {
+                        Serial.printf("\n💡 [AUTO-HUE] Presenza rilevata! Accendo col colore della fascia: %s\n", activeColor.c_str());
+                        forceLightsState(true, activeBrightness, activeColor);
+                    }
                     _isDimmed = false; 
                 }
             }
@@ -192,7 +230,7 @@ void HueManager::update() {
                 String dimmingColor = activeColor;
 
                 // Se siamo in SOLO OFF, estraiamo i valori reali dal Bridge Hue
-                if (activeAction == "off_only") {
+                if (activeAction == "off_only" || activeMode == "last_state" || activeMode == "scene") {
                     Serial.println("🔍 [AUTO-HUE] Modalità SOLO OFF: Leggo luminosità attuale dal Bridge...");
                     int physicalBri = getPhysicalBrightness();
                     
@@ -251,7 +289,10 @@ void HueManager::forceLightsState(bool state, int brightness, String hexColor) {
     //if (state) _lastValidPresenceTime = millis(); 
     if (_lights.length() == 0) return;
 
-    WiFiClientSecure client; client.setInsecure(); HTTPClient http; http.setReuse(true); 
+    WiFiClientSecure client; client.setInsecure(); 
+    HTTPClient http;
+    http.setTimeout(2500);
+    http.setReuse(true); 
 
     String payload = "";
     if (state) {
@@ -324,7 +365,10 @@ String HueManager::hexToXY(String hexColor) {
 
 void HueManager::adjustBrightness(int deltaPercent) {
     if (_lights.length() == 0 || !_lightIsOn) return;
-    WiFiClientSecure client; client.setInsecure(); HTTPClient http; http.setReuse(true); 
+    WiFiClientSecure client; client.setInsecure(); 
+    HTTPClient http;
+    http.setTimeout(2500);
+    http.setReuse(true); 
     int hueDelta = (deltaPercent * 254) / 100;
     String payload = "{\"bri_inc\":" + String(hueDelta) + "}";
     int start = 0; int end = _lights.indexOf(',');
@@ -354,7 +398,9 @@ bool HueManager::isPhysicallyOn() {
     // Estraiamo il primo ID lampadina dalla stringa (es. "4,7,9" -> "4")
     String firstId = _lights.substring(0, _lights.indexOf(',') == -1 ? _lights.length() : _lights.indexOf(','));
     
-    WiFiClientSecure client; client.setInsecure(); HTTPClient http;
+    WiFiClientSecure client; client.setInsecure(); 
+    HTTPClient http;
+    http.setTimeout(2500);
     String url = "https://" + _bridgeIp + "/api/" + _token + "/lights/" + firstId;
     
     http.begin(client, url);
@@ -377,7 +423,9 @@ int HueManager::getPhysicalBrightness() {
     
     // Interroga la prima lampadina per capire la situazione
     String firstId = _lights.substring(0, _lights.indexOf(',') == -1 ? _lights.length() : _lights.indexOf(','));
-    WiFiClientSecure client; client.setInsecure(); HTTPClient http;
+    WiFiClientSecure client; client.setInsecure(); 
+    HTTPClient http;
+    http.setTimeout(2500);
     String url = "https://" + _bridgeIp + "/api/" + _token + "/lights/" + firstId;
     
     http.begin(client, url);
@@ -399,4 +447,32 @@ int HueManager::getPhysicalBrightness() {
     }
     http.end();
     return briPct;
+}
+
+void HueManager::activateScene(String sceneId) {
+    _lightIsOn = true;
+    if (_bridgeIp == "" || _token == "" || sceneId == "") return;
+
+    WiFiClientSecure client; client.setInsecure();
+    HTTPClient http;
+    http.setTimeout(2500);
+
+    if (sceneId.startsWith("v2:")) {
+        // Smart Scene API v2 (es. Luce Naturale)
+        String cleanId = sceneId.substring(3);
+        String url = "https://" + _bridgeIp + "/clip/v2/resource/smart_scene/" + cleanId;
+        http.begin(client, url);
+        http.addHeader("hue-application-key", _token);
+        http.addHeader("Content-Type", "application/json");
+        int code = http.PUT("{\"recall\":{\"action\":\"activate\"}}");
+        Serial.printf("🎬 [HUE-V2] Smart Scene %s -> HTTP %d\n", cleanId.c_str(), code);
+    } else {
+        // Scena classica API v1
+        String url = "https://" + _bridgeIp + "/api/" + _token + "/groups/0/action";
+        http.begin(client, url);
+        http.addHeader("Content-Type", "application/json");
+        int code = http.PUT("{\"scene\":\"" + sceneId + "\"}");
+        Serial.printf("🎬 [HUE-V1] Scena %s -> HTTP %d\n", sceneId.c_str(), code);
+    }
+    http.end();
 }
