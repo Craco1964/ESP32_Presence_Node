@@ -12,6 +12,9 @@ SensorsManager::SensorsManager() {}
 
 bool SensorsManager::begin()
 {
+    pinMode(PIR_PIN, _pirEnabled ? INPUT : INPUT_PULLDOWN);
+    Serial.printf("⚡ PIR AM312 Inizializzato su GPIO %d\n", PIR_PIN);
+
     // Inizializza la UART hardware Serial1 sui pin definiti in platformio.ini
     Serial1.begin(GG_BAUDRATE, SERIAL_8N1, GG_RXPIN, GG_TXPIN);
     delay(200);
@@ -72,6 +75,22 @@ void SensorsManager::update()
         Serial.println("✅ [RADAR] Nuove soglie salvate nel sensore!");
     }
     
+    // --- LETTURA ISTANTANEA PIR (AM312) ---
+    if (_pirEnabled) {
+        bool pirNow = (digitalRead(PIR_PIN) == HIGH);
+        if (pirNow) {
+            _lastPirTriggerTime = millis();
+            if (!_lastPirState) {
+                Serial.println("⚡ [PIR] Movimento istantaneo rilevato!");
+            }
+        }
+        _lastPirState = pirNow;
+        _pirActive = pirNow;
+    } else {
+        _pirActive = false;
+        _lastPirState = false;
+    }
+
     // --- LETTURA POLLING RADAR ---
     radar.read();
 
@@ -171,8 +190,10 @@ void SensorsManager::update()
 
         int logDistance = (currentRadarStatus == 0) ? 0 : currentRadarDistance;
 
-        Serial.printf("💓 [LIVE] Stato: %s | Distanza: %4d cm | Stabilità: %ds | Loop: OK\n",
-                      stateStr.c_str(), logDistance, stableSeconds);
+        const char* pirStr = !_pirEnabled ? "DIS" : (_pirActive ? "ON " : "OFF");
+        
+        Serial.printf("💓 [LIVE] Stato: %s | Distanza: %4d cm | PIR: %s | Stabilità: %ds | Loop: OK\n",
+              stateStr.c_str(), logDistance, pirStr, stableSeconds);
 
         lastHeartbeat = millis();
     }
@@ -265,4 +286,23 @@ void SensorsManager::setGlobalThreshold(uint8_t moveThr, uint8_t statThr)
     _pendingMoveThr = constrain(moveThr, 10, 95);
     _pendingStatThr = constrain(statThr, 10, 95);
     _thresholdUpdateRequested = true;
+}
+
+void SensorsManager::setPirEnabled(bool enabled) {
+    _pirEnabled = enabled;
+    pinMode(PIR_PIN, _pirEnabled ? INPUT : INPUT_PULLDOWN);
+    if (!_pirEnabled) {
+        _pirActive = false;
+        _lastPirState = false;
+        _lastPirTriggerTime = 0;
+    }
+    Serial.printf("⚡ [PIR] Sensore %s (GPIO %d -> %s)\n",
+                  _pirEnabled ? "ABILITATO" : "DISABILITATO",
+                  PIR_PIN,
+                  _pirEnabled ? "INPUT" : "INPUT_PULLDOWN");
+}
+
+bool SensorsManager::getPirRecent(unsigned long holdMs) const {
+    if (!_pirEnabled) return false;
+    return _pirActive || (_lastPirTriggerTime > 0 && (millis() - _lastPirTriggerTime) < holdMs);
 }

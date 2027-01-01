@@ -28,6 +28,12 @@ public:
 
     void setGlobalThreshold(uint8_t moveThr, uint8_t statThr);
 
+    bool getPirState() const { return _pirActive; }
+    bool getPirRecent(unsigned long holdMs = 4000) const;
+
+    void setPirEnabled(bool enabled);
+    bool isPirEnabled() const { return _pirEnabled; }
+
 private:
    
     bool firstRun = true;
@@ -50,6 +56,12 @@ private:
     bool _thresholdUpdateRequested = false;
     uint8_t _pendingMoveThr = 35;
     uint8_t _pendingStatThr = 25;
+
+    static const int PIR_PIN = 0;
+    bool _pirActive = false;
+    bool _lastPirState = false;
+    unsigned long _lastPirTriggerTime = 0;
+    bool _pirEnabled = false;
 };
 
 #endif

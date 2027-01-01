@@ -18,6 +18,12 @@ void WebManager::begin() {
     _hueSelectedLights = _preferences.getString("lights", "");
     _preferences.end();
 
+    // Stato PIR all'avvio
+    _preferences.begin("radar_cfg", true);
+    bool pirEn = _preferences.getBool("pirEnabled", false);
+    _preferences.end();
+    if (_sensors) _sensors->setPirEnabled(pirEn);
+
     if (_hueBridgeIp != "" && _hueToken != "") {
         _isHueConfigured = true;
         Serial.printf("🏠 Trovata configurazione Hue: %s\n", _hueBridgeIp.c_str());
@@ -149,12 +155,12 @@ void WebManager::setupRoutes() {
         bool autoEn = _preferences.getBool("automation", true);
         bool ignOn = _preferences.getBool("ignoreIfOn", false);
         int radarThr = _preferences.getInt("radarThreshold", 35);
+        bool pirEn = _preferences.getBool("pirEnabled", false);
 
         String rulesStr = _preferences.getString("rules", "[]");
         _preferences.end();
         
-        // Aggiungiamo ignoreIfOn e radarThreshold al JSON in uscita
-        String response = "{\"sensitivity\":" + String(sens) + ",\"timeout\":" + String(timeo) + ",\"radarThreshold\":" + String(radarThr) + ",\"automationEnabled\":" + (autoEn?"true":"false") + ",\"ignoreIfOn\":" + (ignOn?"true":"false") + ",\"rules\":" + rulesStr + "}";
+        String response = "{\"sensitivity\":" + String(sens) + ",\"timeout\":" + String(timeo) + ",\"radarThreshold\":" + String(radarThr) + ",\"automationEnabled\":" + (autoEn?"true":"false") + ",\"ignoreIfOn\":" + (ignOn?"true":"false") + ",\"pirEnabled\":" + (pirEn?"true":"false") + ",\"rules\":" + rulesStr + "}";
         request->send(200, "application/json", response);
     });
 
@@ -170,6 +176,12 @@ void WebManager::setupRoutes() {
         // Salviamo il nuovo parametro in memoria in modo sicuro
         if (!jsonObj["ignoreIfOn"].isNull()) {
             _preferences.putBool("ignoreIfOn", jsonObj["ignoreIfOn"].as<bool>());
+        }
+
+        if (!jsonObj["pirEnabled"].isNull()) {
+            bool pirEn = jsonObj["pirEnabled"].as<bool>();
+            _preferences.putBool("pirEnabled", pirEn);
+            if (_sensors) _sensors->setPirEnabled(pirEn);
         }
         
         if (!jsonObj["rules"].isNull()) {
@@ -278,6 +290,7 @@ void WebManager::setupRoutes() {
         
         int status = _sensors->getRadarStatus();
         doc["radarStatus"] = status; 
+        doc["pirActive"] = _sensors->getPirRecent(1500); //_sensors->getPirState();
         doc["lastRadarDistance"] = (status == 0) ? 0 : _sensors->getRadarDistance();
 
         if (_hue) {

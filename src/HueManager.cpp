@@ -137,7 +137,9 @@ void HueManager::update() {
     int distance = _sensors->getRadarDistance();
     if (radarStatus == 0) distance = 0; 
 
-    bool currentValidPresence = (radarStatus > 0 && distance <= _sensitivity);
+    bool radarPresence = (radarStatus > 0 && distance <= _sensitivity);
+    bool pirPresence = _sensors->getPirState();
+    bool currentValidPresence = (radarPresence || pirPresence);
 
     // 👇 --- NOVITÀ: REGOLA "NESSUNA AZIONE" --- 👇
     if (activeAction == "do_nothing") {
